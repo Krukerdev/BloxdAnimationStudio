@@ -7,6 +7,9 @@ import { TransformControls } from './vendor/controls/TransformControls.js';
 import { GLTFExporter } from './vendor/exporters/GLTFExporter.js';
 import { loadAssets, blockDefs, assetData, textures, toolNames, toolIcon, textureURL, makeTool, makeLamp, makeBlock, pixelTexture, toolTextureName, setToolLighting, decode64, catalog, itemDefs, blockIcon, fallbackIcon, renderAssetThumbnail, resolveBlock, baseTexture, updateAssetAnimations, getBlockPrototype } from './lib/assets.js';
 import { VoxelWorld, createTree, createRock } from './lib/world.js';
+import { encodePlacement, sanitizePlacements } from './lib/bbmodel-voxels.js';
+import { initBBModelDialog } from './lib/bbmodel-dialog.js';
+import { exportBBModel } from './lib/bbmodel-export.js';
 import { JOINTS, createCharacter, copyPose, neutralPose, presetPose, applyPose, equip, ensurePoseExtras, partMove, setDetached, jointRootMatrix, rebasePose } from './lib/character.js';
 import { ShortcutManager, SHORTCUT_ACTIONS, CONTEXT_LABELS, comboFromEvent, comboLabel, keyName, isModifierName, isTypingTarget } from './lib/shortcuts.js';
 import { FLY_DEFAULTS, anglesFromDirection, directionFromAngles, applyLook, moveVector, smoothVelocity, PITCH_LIMIT } from './lib/fly-camera.js';
@@ -784,7 +787,7 @@ async function main(){
         if(isBlocks){state.block=r.id;setPlaying(false);setMode('build');touchClosePanels();refreshLibrary();}
         else if(isTextures)showTextureAsset(r.id);
         else if(isBob){openBobDialog('add');touchClosePanels();}
-        else if(isBuilds){try{startSchemGhost(prefabLabel(r.meta),prefabCells(r.meta));}catch(err){toast('Could not read '+r.meta.n+': '+err.message);}}
+        else if(isBuilds){try{startSchemGhost(prefabLabel(r.meta),prefabCells(r.meta),{kind:'prefab',type:r.meta.t});}catch(err){toast('Could not read '+r.meta.n+': '+err.message);}}
         else if(isFx){
           if(r.kind==='particle'){
             const count=objects.filter(o=>o.type==='particles'&&o.options?.ptype===r.id).length+1;
@@ -1601,7 +1604,7 @@ async function main(){
         const gen=generateTerrain(params);
         if(!gen.map.size){toast('That combination produced an empty world — try another seed.');return;}
         setPlaying(false);
-        const oldBlocks=[...world.map],oldSize=world.size,oldSeed=world.seed;
+        const oldBlocks=[...world.map],oldSize=world.size,oldSeed=world.seed,oldPlacements=world.placements;
         // A fresh world should never be wider than the camera is allowed to draw:
         // raise the render distance to the footprint (Undo puts it back).
         const oldRD=light.renderDist;
@@ -1609,7 +1612,7 @@ async function main(){
         const newRD=light.renderDist;
         const movers=objects.map(r=>({r,oldY:r.root.position.y,dy:r.root.position.y-world.heightAt(r.root.position.x,r.root.position.z),newY:0}));
         world.map=gen.map;
-        world.size=size;world.seed=seed;
+        world.size=size;world.seed=seed;world.placements=[];
         world.rebuild();
         for(const m of movers){m.newY=clamp(world.heightAt(m.r.root.position.x,m.r.root.position.z)+(Math.abs(m.dy)>6?0:m.dy),-24,60);m.r.root.position.y=m.newY;}
         // Fly the camera back so the whole new landscape fits the frame; giant
@@ -1625,8 +1628,8 @@ async function main(){
         // Redo regenerates from the same parameters (deterministic) instead of
         // snapshotting a second multi-hundred-thousand-block map.
         pushHistory('generate '+style+' world',
-          ()=>{world.map=new Map(oldBlocks);world.size=oldSize;world.seed=oldSeed;world.rebuild();for(const m of movers)m.r.root.position.y=m.oldY;light.renderDist=oldRD;updateLight();syncLightUI();},
-          ()=>{const g=generateTerrain(params);world.map=g.map;world.size=size;world.seed=seed;world.rebuild();for(const m of movers)m.r.root.position.y=m.newY;light.renderDist=newRD;updateLight();syncLightUI();});
+          ()=>{world.map=new Map(oldBlocks);world.size=oldSize;world.seed=oldSeed;world.placements=oldPlacements;world.rebuild();for(const m of movers)m.r.root.position.y=m.oldY;light.renderDist=oldRD;updateLight();syncLightUI();},
+          ()=>{const g=generateTerrain(params);world.map=g.map;world.size=size;world.seed=seed;world.placements=[];world.rebuild();for(const m of movers)m.r.root.position.y=m.newY;light.renderDist=newRD;updateLight();syncLightUI();});
         toast('World generated · '+gen.stats.cells.toLocaleString()+' blocks · peak '+peak+(gen.stats.biome.includes('+')?' · blended biomes: '+gen.stats.biome:'')+' · '+gen.stats.trees+' trees · '+gen.stats.vines+' vines. One Undo brings the old terrain back.');
       }catch(err){toast('Generation failed: '+err.message);}
       finally{btn.disabled=false;}
@@ -1908,7 +1911,7 @@ async function main(){
     const cx=Math.round(orbit.target.x),cz=Math.round(orbit.target.z);
     placeSchematic(name,sch,cx,Math.max(0,Math.ceil(world.heightAt(cx,cz))),cz);
   }
-  function placeSchematic(name,sch,cx,baseY,cz){
+  function placeSchematic(name,sch,cx,baseY,cz,meta=null){
     let minX=Infinity,minY=Infinity,minZ=Infinity,maxX=-Infinity,maxZ=-Infinity;
     for(const key of sch.cells.keys()){const [x,y,z]=key.split(',').map(Number);minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxZ=Math.max(maxZ,z);minZ=Math.min(minZ,z);}
     const ox=cx-Math.round((minX+maxX)/2),oy=baseY-minY,oz=cz-Math.round((minZ+maxZ)/2);
@@ -1920,9 +1923,13 @@ async function main(){
       placed.set(k,type);world.set(...p,type);
     }
     if(!placed.size){toast('Nothing from '+name+' could be placed here.');return;}
+    // The build becomes ordinary blocks; this note only remembers which cells belong
+    // together, so a Blockbench export can give it its own named folder.
+    const note=encodePlacement('build-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name,meta,[...placed].map(([k])=>[k,world.map.get(k)]).filter(e=>e[1]));
+    world.placements=[...world.placements,note];
     world.rebuild();
-    const undo=()=>{for(const [k,v] of old){const [x,y,z]=k.split(',').map(Number);world.set(x,y,z,v);}world.rebuild();};
-    const redo=()=>{for(const [k,v] of placed){const [x,y,z]=k.split(',').map(Number);world.set(x,y,z,v);}world.rebuild();};
+    const undo=()=>{for(const [k,v] of old){const [x,y,z]=k.split(',').map(Number);world.set(x,y,z,v);}world.placements=world.placements.filter(p=>p.id!==note.id);world.rebuild();};
+    const redo=()=>{for(const [k,v] of placed){const [x,y,z]=k.split(',').map(Number);world.set(x,y,z,v);}world.placements=[...world.placements,note];world.rebuild();};
     pushHistory('import schematic '+name,undo,redo);
     toast('Imported '+placed.size.toLocaleString()+' blocks from '+name+(sch.unmapped.length?' · '+sch.unmapped.length+' unknown type(s) skipped':'')+'.');
   }
@@ -1962,10 +1969,10 @@ async function main(){
     g.built=built;g.mid=built?built.mid:null;
     if(built)g.group.add(built.mesh);
   }
-  function startSchemGhost(name,sch){
+  function startSchemGhost(name,sch,meta=null){
     cancelGhost();touchClosePanels();
     const group=new THREE.Group();group.visible=false;helpers.add(group);
-    const st={kind:'schem',name,sch,group,built:null,yOffset:0,rot:0,anchor:null,lastAnchor:null,collisions:0,
+    const st={kind:'schem',name,sch,meta,group,built:null,yOffset:0,rot:0,anchor:null,lastAnchor:null,collisions:0,
       dispose(){helpers.remove(group);if(st.built){group.remove(st.built.mesh);st.built.geo.dispose();st.built.mat.dispose();st.built=null;}}};
     ghostSetMesh(st,buildSchemMesh(sch));
     ghostState=st;
@@ -2036,7 +2043,7 @@ async function main(){
     let ax,ay,az;
     if(g.anchor){ax=g.anchor[0];ay=g.anchor[1]+g.yOffset;az=g.anchor[2];}
     else{ax=Math.round(orbit.target.x);az=Math.round(orbit.target.z);ay=Math.max(0,Math.ceil(world.heightAt(ax,az)))+g.yOffset;}
-    if(g.kind==='schem'){const name=g.name,sch=g.sch;cancelGhost();placeSchematic(name,sch,ax,ay,az);}
+    if(g.kind==='schem'){const {name,sch,meta}=g;cancelGhost();placeSchematic(name,sch,ax,ay,az,meta);}
     else{const asset=g.asset;cancelGhost();added(addProp('tool',new THREE.Vector3(ax,ay,az),{asset}));setMode('rotate');}
   }
   // ── FX: imported images as 3D panels + particle emitters with optional image sprites ──
@@ -2133,7 +2140,7 @@ async function main(){
   // Local transactional snapshots include skin data for undo. The separate
   // makeSceneContext adapter only exposes metadata, never image/audio bytes.
   function captureAIScene(){
-    return{serial,sceneName,sceneInfo:{id:projectManager?.active.id||'active',name:sceneName,scenes:projectManager?.project.scenes.map(s=>s.id===projectManager.project.activeSceneId?{id:s.id,name:sceneName,duration:timeline.duration,fps:timeline.fps}:{id:s.id,name:s.name,duration:s.data.timeline.duration,fps:s.data.timeline.fps})||[]},groups:clone(groups),settings:clone(studioSettings),images:imageAssets.map(a=>({id:a.id,name:a.name})),skyboxURL:!!skyboxURL,customTextures:Object.fromEntries([...customBlockTex.keys()].map(k=>[k,true])),world:{blocks:[...world.map],size:world.size,seed:world.seed},objects:objects.map(r=>{
+    return{serial,sceneName,sceneInfo:{id:projectManager?.active.id||'active',name:sceneName,scenes:projectManager?.project.scenes.map(s=>s.id===projectManager.project.activeSceneId?{id:s.id,name:sceneName,duration:timeline.duration,fps:timeline.fps}:{id:s.id,name:s.name,duration:s.data.timeline.duration,fps:s.data.timeline.fps})||[]},groups:clone(groups),settings:clone(studioSettings),images:imageAssets.map(a=>({id:a.id,name:a.name})),skyboxURL:!!skyboxURL,customTextures:Object.fromEntries([...customBlockTex.keys()].map(k=>[k,true])),world:{blocks:[...world.map],size:world.size,seed:world.seed,placements:clone(world.placements)},objects:objects.map(r=>{
       const d={id:r.id,type:r.type,name:r.name,transform:transformOf(r.root),options:clone(r.options||{}),rotationMode:r.rotationMode||'shortest',keys:clone(r.keys||[]),draft:r.draft?clone(r.draft):null,animPlaying:!!r.animPlaying,mixerTime:r.mixer?.time||0};
       if(r.type==='mesh'&&!d.options.parts){try{d.options.parts=extractMeshParts(r.root);d.generationWarning=r.name+': primitive parts inferred from geometry. Custom UVs, nested pivots and image textures are not guaranteed; keep its project asset.';}catch{}}
       if(r.character){const c=r.character;d.character={skin:c.skinData||null,armor:clone(c.armor||null),pose:copyPose(c.displayPose),keys:clone(c.keys),tool:c.tool,held:heldOf(c),preset:c.preset,live:c.live,manual:c.manual,speed:c.speed,markers:c.markers.visible,detached:clone(c.detached||{})};}return d;
@@ -2216,7 +2223,7 @@ async function main(){
       // setTransform calls or manual edits after attachment. The attachment
       // command writes its initial offsets into that transform at compilation.
     }
-    serial=Math.max(serial,snapshot.serial);world.map=new Map(snapshot.world.blocks);world.size=snapshot.world.size;world.seed=snapshot.world.seed;world.rebuild();
+    serial=Math.max(serial,snapshot.serial);world.map=new Map(snapshot.world.blocks);world.size=snapshot.world.size;world.seed=snapshot.world.seed;world.placements=clone(snapshot.world.placements||[]);world.rebuild();
     groups=clone(snapshot.groups||[]);for(const r of objects)r.groupId=null;syncGroupIds();studioSettings.material={texture:'',smoothness:null,shininess:null,...snapshot.settings?.material};studioSettings.sky={enabled:false,color:'#c5d6d3',...snapshot.settings?.sky};distKeys=clone(snapshot.camera.distortion||[]);applyGlobalMaterialOverrides(objects,studioSettings,{textures,imageAssets});syncSettingsUI();
     Object.assign(light,clone(DEFAULT_LIGHT),clone(snapshot.light));updateLight();syncLightUI();camTrack.keys=clone(snapshot.camera.keys);camTrack.smooth=snapshot.camera.smooth;camTrack.rebuild();
     Object.assign(timeline,snapshot.timeline,{playing:false});viewOverride=true;setSceneName(snapshot.sceneName);
@@ -2250,7 +2257,7 @@ async function main(){
     else if(r.type==='import'||r.type==='voxel'||r.type==='image'||r.type==='mesh')data.object=serializeSceneObject(r.root);
     if(!r.character)data.keys=clone(r.keys||[]);if(r.animations?.length){data.animPlaying=!!r.animPlaying;data.mixerTime=r.mixer?.time||0;}return data;
   }
-  function projectData(){return{format:'bloxd-studio',version:SCENE_VERSION,editorVersion:'5.0.0',editor:{...cameraWorkspace.data(),timeline:{...timelineView,scrollLeft:$('#timeline-scroll').scrollLeft},timelineUI:{height:timelineUI.height,collapsed:timelineUI.collapsed},autoKey:state.autoKey,onion:state.onion,selection:objects.indexOf(selected),scope:state.scope,joint:state.joint,parts:state.parts},sceneName,audio:{...clone(soundtrack.state),preview:$('#preview-audio').checked,includeVideo:$('#record-audio').checked},world:{blocks:[...world.map],size:world.size,seed:world.seed},objects:objects.map(serializeRecord),groups:clone(groups.map(g=>({...g,members:g.members.filter(id=>objects.some(r=>r.id===id))}))).filter(g=>g.members.length),settings:clone(studioSettings),light:clone(light),camera:{keys:clone(camTrack.keys),smooth:camTrack.smooth,distortion:clone(distKeys),view:{position:camera.position.toArray(),target:orbit.target.toArray(),quaternion:camera.quaternion.toArray(),fov:camera.fov}},images:imageAssets.map(a=>({id:a.id,name:a.name,url:a.url})),skybox:skyboxURL,customTextures:Object.fromEntries([...customBlockTex].map(([id,e])=>[id,e.url])),timeline:{...timeline,playing:false}};}
+  function projectData(){return{format:'bloxd-studio',version:SCENE_VERSION,editorVersion:'5.0.0',editor:{...cameraWorkspace.data(),timeline:{...timelineView,scrollLeft:$('#timeline-scroll').scrollLeft},timelineUI:{height:timelineUI.height,collapsed:timelineUI.collapsed},autoKey:state.autoKey,onion:state.onion,selection:objects.indexOf(selected),scope:state.scope,joint:state.joint,parts:state.parts},sceneName,audio:{...clone(soundtrack.state),preview:$('#preview-audio').checked,includeVideo:$('#record-audio').checked},world:{blocks:[...world.map],size:world.size,seed:world.seed,...(world.placements.length?{placements:clone(world.placements)}:{})},objects:objects.map(serializeRecord),groups:clone(groups.map(g=>({...g,members:g.members.filter(id=>objects.some(r=>r.id===id))}))).filter(g=>g.members.length),settings:clone(studioSettings),light:clone(light),camera:{keys:clone(camTrack.keys),smooth:camTrack.smooth,distortion:clone(distKeys),view:{position:camera.position.toArray(),target:orbit.target.toArray(),quaternion:camera.quaternion.toArray(),fov:camera.fov}},images:imageAssets.map(a=>({id:a.id,name:a.name,url:a.url})),skybox:skyboxURL,customTextures:Object.fromEntries([...customBlockTex].map(([id,e])=>[id,e.url])),timeline:{...timeline,playing:false}};}
   async function recordFromData(data){
     if(!data||!['character','tree','rock','lamp','tool','block','import','voxel','image','particles','mesh','point-light','spot-light'].includes(data.type))throw new Error('Unknown object type.');
     const vec=v=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<1000);
@@ -2318,7 +2325,7 @@ async function main(){
     try{for(const d of data.objects){const rec=await recordFromData(d);if(data.version===1&&d.type==='tool'){const matrix=rec.root.matrix.clone(),stand=addProp('block',new THREE.Vector3(0,.375,0).applyMatrix4(matrix),{block:'log',name:rec.name+' stand'});stand.root.rotation.copy(rec.root.rotation);stand.root.scale.copy(rec.root.scale).multiplyScalar(.75);newObjects.push(stand);rec.root.position.set(0,1.43,0).applyMatrix4(matrix);}newObjects.push(rec);}await soundtrack.loadState(data.audio||{source:'builtin',volume:.7,offset:0,loop:false});}
     catch(e){for(const r of objects.slice())if(!oldObjects.includes(r))detachRecord(r);throw e;}
     setPlaying(false);releaseNavKeys();gizmo.detach();for(const r of oldObjects){r.root.removeFromParent();objects.splice(objects.indexOf(r),1);}
-    world.map=new Map(data.world.blocks.map(([key,type])=>[key,resolveBlock(type)]));world.size=data.world.size||18;world.seed=data.world.seed||42;world.rebuild();
+    world.map=new Map(data.world.blocks.map(([key,type])=>[key,resolveBlock(type)]));world.size=data.world.size||18;world.seed=data.world.seed||42;world.placements=sanitizePlacements(data.world.placements);world.rebuild();
     Object.assign(light,clone(DEFAULT_LIGHT),clone(data.light||{}));
     // Studio settings + groups (v4): defaults keep v1–v3 projects untouched.
     const savedSettings=data.settings&&typeof data.settings==='object'?data.settings:{};
@@ -2685,8 +2692,8 @@ async function main(){
   $('#restore-recovery').onclick=async()=>{try{if(projectDirty&&!confirm('Discard unsaved changes and restore the autosave?'))return;const r=await recoveryStore('read');if(!r)throw new Error('No autosave is available in this browser.');await loadProject(r.project);markDirty();toast('Autosave restored. Save a JSON copy to keep it.');}catch(e){toast('Could not restore autosave: '+e.message);}};
   addEventListener('beforeunload',e=>{if(projectDirty){e.preventDefault();e.returnValue='';}});
   // Conservative dirty tracking also covers controls that do not produce undo entries.
-  document.addEventListener('input',e=>{if(!e.target.closest('#filmmaking')&&!e.target.matches('#project-file,#asset-search')&&!e.target.closest('#shortcuts-dialog,#code-dialog,#prompt-dialog'))markDirty();});
-  document.addEventListener('change',e=>{if(!e.target.closest('#filmmaking')&&!e.target.matches('#project-file')&&!e.target.closest('#shortcuts-dialog'))markDirty();});
+  document.addEventListener('input',e=>{if(!e.target.closest('#filmmaking')&&!e.target.matches('#project-file,#asset-search')&&!e.target.closest('#shortcuts-dialog,#code-dialog,#prompt-dialog,#bbmodel-dialog'))markDirty();});
+  document.addEventListener('change',e=>{if(!e.target.closest('#filmmaking')&&!e.target.matches('#project-file')&&!e.target.closest('#shortcuts-dialog,#bbmodel-dialog'))markDirty();});
   canvas.addEventListener('pointerup',()=>{if(orbitDragging)markDirty();});
   orbit.addEventListener('end',markDirty);cameraWorkspace.orbit.addEventListener('end',markDirty);
 
@@ -2721,7 +2728,7 @@ async function main(){
   let videoResult=null;
   const videoClips=[];let clipSeq=0;let clipPreviewGuard=null;
   function videoBusy(busy){
-    for(const id of ['rec','shot','export-mp3','video-format','video-size','video-fps','record-audio','audio-source','load-audio','sound-volume','audio-offset','audio-loop','preview-sound','import-clips','assemble-video','clip-fit','assemble-audio']){const el=$('#'+id);if(el)el.disabled=busy;}
+    for(const id of ['rec','shot','export-mp3','export-bbmodel','video-format','video-size','video-fps','record-audio','audio-source','load-audio','sound-volume','audio-offset','audio-loop','preview-sound','import-clips','assemble-video','clip-fit','assemble-audio']){const el=$('#'+id);if(el)el.disabled=busy;}
     $('#video-progress').hidden=!busy;$('#record-overlay').hidden=true;
   }
   function videoProgress(info){
@@ -3003,6 +3010,21 @@ async function main(){
   $('#assemble-video').onclick=renderAssembly;
   $('#export-dialog').addEventListener('cancel',e=>{if(recording){e.preventDefault();stopRecording();}});
   $('#export-dialog').addEventListener('close',()=>{$('#video-preview').pause();$('#clip-preview').pause();if(recording)stopRecording();});
+  // ── Blockbench export: a read-only pass over the current scene (lib/bbmodel-*.js) ──
+  const bbmodel=initBBModelDialog({
+    blocked:()=>recording?'Finish or cancel the current video export first.':loadingProject||importBusy?'Wait for the current import to finish.':null,
+    prepare:()=>{finishInputEdit();setPlaying(false);},toast,download,
+    scene:()=>{
+      const names=new Map(),zoneBlocks=zone.from&&zone.to?normalizeRegion(zone.from,zone.to):null;
+      for(const a of imageAssets)if(a.tex?.image)names.set(a.tex.image,a.name);
+      for(const [id,e] of customBlockTex)if(e.tex?.image)names.set(e.tex.image,blockDefs[id].label+' · custom');
+      for(const r of objects){const im=r.character?.material.map?.image;if(im&&im!==textures.bob?.image&&!names.has(im))names.set(im,r.name+' skin');}
+      if(textures.bob?.image)names.set(textures.bob.image,'Bob skin');
+      return {name:sceneName,world:world.map,placements:world.placements,objects:objects.slice(),groups,names,selection:state.multi.length?state.multi.slice():selected?[selected]:[],
+        zone:zoneBlocks?{region:zoneBlocks}:null,notes:skyboxTex||studioSettings.sky.enabled?['The sky is a backdrop, not geometry, so it is not part of the model.']:[]};
+    }
+  });
+  $('#export-bbmodel').onclick=()=>{$('#export-dialog').close();bbmodel.open();};
   $('#help-btn').onclick=()=>$('#help-dialog').showModal();$('#credits-btn').onclick=()=>$('#help-dialog').showModal();
   $$('.dialog-close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
   $$('dialog').forEach(d=>d.addEventListener('click',e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();}}));
@@ -3495,7 +3517,7 @@ async function main(){
     select:selectObject,setMode,setScope,selectedTarget,selectTerrainBlock,addProp,sceneHit,soundtrack,seek,setPlaying,updateLight,addPoseKey,addCameraKey,projectData,loadProject,parseModel,voxelise,equip,applyPose,neutralPose,presetPose,
     get projectDirty(){return projectDirty;},saveRecovery,markDirty,timelineView,zoomTimeline,serializeRecord,handleFiles,undo,redo,frameScene,focusObject,refreshAll,editBlock,cellFromHit,history,cleanRender,actorSnapshot,restoreActor,makeTool,toolTextureName,setToolLighting,applyObjectKey,applyPendingEdits,revertEdit,keysOf,poseState,generateSceneCode:()=>codeBridge.generateSceneCode(),
     zone:{get from(){return zone.from;},get to(){return zone.to;},get cells(){return zone.cells;},get plan(){return zone.plan;},get config(){return zoneCfg;},select:zoneSelect,clear:zoneClear,refresh:zoneRefreshUI},
-    cinematicBuild,MAX_ZONE_BLOCKS,
+    cinematicBuild,MAX_ZONE_BLOCKS,bbmodel,exportBBModel,placeSchematic,
     shortcuts,keyframeSelection,rigAdapter,
     nav:{get active(){return nav.active;},set:setNavMode,lookBy,dolly:dollyNav,update:updateNav,release:releaseNavKeys,angles:lookAngles,state:nav,get maxPolar(){return orbit.maxPolarAngle;}},
     keys:{get selection(){return state.keySel;},set selection(v){state.keySel=v;refreshTimeline();},get clipboard(){return keyClipboard;},active:activeSelectionKeys,copy:copySelectedKeys,paste:pasteClipboardKeys,duplicate:duplicateSelectedKeys,remove:deleteSelectedKeys,selectAll:selectAllKeysInTrack,clear:clearKeySelection,ease:setSelectionEase},
