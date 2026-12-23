@@ -58,7 +58,7 @@ Build with `npm run build`; test with the local server running (`npm start`), th
 
 ## 🌐 Live website
 
-**Play it in your browser (free, hosted on GitHub Pages): <https://dukyyman.github.io/BloxdAnimationStudio/>**
+**Play it in your browser (free, hosted on GitHub Pages): https://krukerdev.github.io/BloxdAnimationStudio/**
 
 The site is hosted **free on GitHub Pages**, served directly from the `main` branch: the repository root *is* the website (`index.html` + `lib/` + `vendor/` + `assets/`). Every push to `main` republishes it automatically.
 
