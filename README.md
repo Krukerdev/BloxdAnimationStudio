@@ -13,6 +13,10 @@ A local, browser-based Bloxd animation **and filmmaking** studio. Version 5.2 im
 - **Version/data compatibility:** older v5 film projects infer their aspect from stored pixel dimensions. Existing project files remain JSON-compatible and no scene camera keys are rewritten.
 - **Scope:** graph editor, independent multi-camera system, auto camera reframing, advanced selection/paint and thumbnail projects embedded into the main production remain unimplemented. Read [the update report](V5.2-REPORT.md) and [Thumbnail Studio guide](THUMBNAIL-STUDIO.md) for full details.
 
+### Blockbench export
+
+**Export → Blockbench model** saves the environment as a native, editable `.bbmodel` file with its textures inside: terrain, buildings, trees, water, prefabs, imported schematics, custom textures, placed objects and posed characters. Open it with **File › Open Model** in Blockbench 5 and add your own animated characters. Lights, particles, skybox and camera are not geometry and stay in the studio. See [the Blockbench export guide](BLOCKBENCH-EXPORT.md) for options, limits and test results.
+
 ## New in 5.0 — from scenes to a finished film
 
 - **Scenes:** create, rename, duplicate, confirmed delete, reorder, preview and thumbnail independent scenes. Scene animation, appearance, world, assets, settings and Code Editor source save together in one version-5 project; old scene projects migrate safely.
@@ -177,6 +181,7 @@ Open the Code Editor to paste a script created externally, validate it and apply
 | Watch a zone build itself | **Blocks → 🎬 Zone**, drag a box, set the time, press **🎬 Build it cinematically** |
 | Hear/export sound | **Export → Sound track → MP3 audio** |
 | Export the moving picture | **Export → Render video → Download** |
+| Take the world to Blockbench | **Export → Blockbench model** → `.bbmodel` |
 | See what changed between updates | **Project menu → Changelog…** |
 | See the animation camera in the scene | Camera mode → **Scene view (camera object)**, then **Focus camera** (`Shift+F`) |
 | Move several objects together | Ctrl/Shift-click objects (or Shift-drag a box), then use the handles; **Escape** clears |
@@ -313,6 +318,7 @@ Key source files:
 - `tools/build-asset-library.py`: reproducible public asset-bank builder (Pillow / NumPy / DracoPy needed only for rebuilding).
 - `lib/character.js`: recreated Bob rig; `lib/world.js`: instanced terrain/props.
 - `lib/tracks.js`, `lib/interpolation.js`: keyframe sampling and shortest-path quaternion interpolation.
+- `lib/bbmodel-format.js`, `lib/bbmodel-voxels.js`, `lib/bbmodel-export.js`, `lib/bbmodel-dialog.js`: Blockbench `.bbmodel` writer, block meshing and folders, scene conversion, and the export dialog.
 - `lib/video-export.js`: capability detection, exact-timestamp frame rendering, real-time fallback and container muxing.
 - `lib/key-edit.js`: per-channel pending edits, key snapshots and draft validation.
 - `lib/ai-commands.js`: command schema, planner instructions, safe compiler and offline example.

@@ -8,9 +8,9 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');process.chdir(root);
 const groups={
- pure:['code-studio-unit','v41-unit','project-format','features-v5-unit','anim-clips-smoke','armor-smoke','bloxdschem-smoke','cinematic-build-smoke','fx-smoke','prefabs-smoke','render-dist-smoke','terrain-brush-smoke','terrain-gen-smoke','video-editor-smoke','voxelforge-codec-smoke','script-v5-unit','filmmaking-unit'],
+ pure:['code-studio-unit','v41-unit','project-format','features-v5-unit','anim-clips-smoke','armor-smoke','bloxdschem-smoke','cinematic-build-smoke','fx-smoke','prefabs-smoke','render-dist-smoke','terrain-brush-smoke','terrain-gen-smoke','video-editor-smoke','voxelforge-codec-smoke','script-v5-unit','filmmaking-unit','bbmodel-unit'],
  legacy:['studio','refinements','keyframe-fix','code-studio-browser','workspace-upgrade-browser','video-motion','catalog','workflow-browser','v41-features-browser','studio-upgrade-browser','timeline-density-browser','features-v5-browser'],
- extended:['browser-smoke','camera-object-browser','changelog-browser','final-integration-browser','multi-object-browser','scene-to-code-browser','timeline-panel-browser'],
+ extended:['bbmodel-browser','browser-smoke','camera-object-browser','changelog-browser','final-integration-browser','multi-object-browser','scene-to-code-browser','timeline-panel-browser'],
  film:['script-v5-browser','filmmaking-browser','film-rendering-browser','film-editing-browser'],
  offline:['offline-v2','offline-and-demo']
 };
