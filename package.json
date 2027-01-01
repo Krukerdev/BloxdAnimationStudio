@@ -7,7 +7,7 @@
   "scripts": {
     "start": "python3 -m http.server 8000 --bind 0.0.0.0",
     "build": "node build.mjs",
-    "test": "npm run test:code && npm run test:v52 && node tests/studio.mjs && node tests/refinements.mjs && node tests/keyframe-fix.mjs && node tests/code-studio-browser.mjs && node tests/workspace-upgrade-browser.mjs && node tests/video-motion.mjs && node tests/catalog.mjs && npm run test:workflow && npm run test:v41 && npm run test:upgrade && npm run test:v5 && npm run test:filmmaking",
+    "test": "npm run test:code && npm run test:v52 && npm run test:replay && npm run test:replay-browser && node tests/studio.mjs && node tests/refinements.mjs && node tests/keyframe-fix.mjs && node tests/code-studio-browser.mjs && node tests/workspace-upgrade-browser.mjs && node tests/video-motion.mjs && node tests/catalog.mjs && npm run test:workflow && npm run test:v41 && npm run test:upgrade && npm run test:v5 && npm run test:filmmaking",
     "test:offline": "node tests/offline-v2.mjs",
     "test:video": "node tests/video-motion.mjs",
     "test:catalog": "node tests/catalog.mjs",
@@ -21,7 +21,9 @@
     "test:v5": "esbuild tests/features-v5-unit.mjs --bundle --platform=node --format=esm --alias:three=./vendor/three.module.js --outfile=node_modules/.features-v5-unit.mjs --log-level=warning && node node_modules/.features-v5-unit.mjs && node tests/features-v5-browser.mjs",
     "test:filmmaking": "node tests/filmmaking-unit.mjs && esbuild tests/script-v5-unit.mjs --bundle --platform=node --format=esm --alias:three=./vendor/three.module.js --outfile=node_modules/.script-v5-test.mjs && node node_modules/.script-v5-test.mjs && node tests/script-v5-browser.mjs && node tests/filmmaking-browser.mjs && node tests/film-rendering-browser.mjs && node tests/film-editing-browser.mjs",
     "test:all": "node tools/test-all.mjs",
-    "test:v52": "node tests/v52-unit.mjs"
+    "test:v52": "node tests/v52-unit.mjs",
+    "test:replay": "node tests/bloxd-replay-unit.mjs",
+    "test:replay-browser": "node tests/bloxd-replay-browser.mjs"
   },
   "devDependencies": {
     "acorn": "8.15.0",
