@@ -51,6 +51,9 @@ import { initFilmWorkspace } from './lib/film-workspace.js';
 import { disposeSceneRoots } from './lib/dispose-scene.js';
 import { initThumbnailEditor } from './lib/thumbnail-editor.js';
 import { MOB_AUDIT } from './lib/mob-audit-data.js';
+import { initReplayImport, replayFileFromDataTransfer } from './lib/replay-import.js';
+import { isBloxdReplayBytes, isReplayFileName } from './lib/bloxd-replay.js';
+import { replayTimelineKeys } from './lib/replay-timeline.js';
 
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -126,6 +129,7 @@ async function main(){
   const timelineView={pixelsPerSecond:null,autoScroll:true};let timelinePointerBusy=false,timelineScrollFrame=0;
   const camTrack=new CameraTrack(),soundtrack=new Soundtrack();
   let viewOverride=false,importBusy=false,recording=null,skinThumb='',playbackLast=performance.now(),sceneName='Maple clearing';
+  let replayImport=null;
   // Custom visuals: an optional skybox image (data URL) and per-block-type texture overrides.
   let skyboxTex=null,skyboxURL=null;const customBlockTex=new Map();
   // Lens distortion (playback-only) + imported image registry for FX.
@@ -2074,14 +2078,72 @@ async function main(){
       added(r);focusObject(r);touchClosePanels();
     }catch(err){toast('Could not place the image: '+err.message);}
   }
+  function replayPose(sample){
+    const state=String(sample?.state||'').toLowerCase();
+    const pose=['sit','jump','mine','wave'].includes(state)?presetPose(state):neutralPose();
+    pose.head=[THREE.MathUtils.radToDeg(Number.isFinite(sample?.pitch)?sample.pitch:0),0,0];
+    return pose;
+  }
+  function uniqueReplayName(value,created=[]){
+    const base=String(value||'Player').slice(0,60)||'Player';let name=base,n=2;
+    while(objects.some(r=>r.name===name)||created.some(r=>r.name===name))name=base+' '+(n++);
+    return name;
+  }
+  async function applyReplayImport({file,decoded,world:replayWorld,players,optimization}){
+    if(loadingProject||importBusy||recording)throw new Error('Wait for the current project or import to finish.');
+    finishInputEdit();setPlaying(false);applyPendingEdits();
+    const previousWorld=new Map(world.map),added=[],created=[];
+    let afterWorld=previousWorld,keyCount=0,lastTime=0;
+    function showRecords(present){
+      for(const r of added){
+        if(present){if(!objects.includes(r))objects.push(r);objectGroup.add(r.root);}
+        else{r.root.removeFromParent();const index=objects.indexOf(r);if(index>=0)objects.splice(index,1);}
+      }
+      if(!present&&added.includes(selected))selectObject(objects.find(r=>r.character)||objects[0]||null);
+      refreshAll();
+    }
+    try{
+      // Build every rig and track before changing the live scene. A bad skin or
+      // malformed player therefore cannot leave a half-imported scene behind.
+      for(const player of players){
+        const fallback={tick:0,x:0,y:0,z:0,yaw:0,pitch:0,state:null};
+        const samples=player.samples?.length?player.samples:[fallback];
+        const character=createCharacter(uniqueReplayName(player.name,created),textures.bob);
+        if(player.skin?.texture){character.material.map=player.skin.texture;character.skinData=player.skin.data;character.material.needsUpdate=true;}
+        const keys=replayTimelineKeys(samples,{optimization,maxTime:MAX_DURATION,pose:replayPose});
+        if(!keys.length){const sample=samples[0]||fallback;keys.push({time:0,position:[sample.x,sample.y,sample.z],rotation:[0,sample.yaw||0,0],scale:[1,1,1],pose:replayPose(sample),held:null});}
+        const first=keys[0];character.root.position.fromArray(first.position);character.root.rotation.set(...first.rotation);character.root.scale.fromArray(first.scale);
+        character.pose=copyPose(first.pose);applyPose(character,first.pose);character.keys=keys;character.manual=true;character.live=false;
+        created.push({character,name:character.root.name,player,keys});
+      }
+      for(const [key,type] of replayWorld.cells){const p=key.split(',').map(Number);if(p.length===3&&p.every(Number.isInteger)&&p.every(n=>Math.abs(n)<=260))world.set(p[0],p[1],p[2],type);}
+      world.rebuild();afterWorld=new Map(world.map);
+      for(const item of created){
+        const r=register(item.character.root,'character',item.name,{character:item.character,options:{replay:{source:file.name,entityId:item.player.id}}});
+        added.push(r);keyCount+=item.keys.length;for(const key of item.keys)lastTime=Math.max(lastTime,key.time);
+      }
+      extendTimeline(Math.max(2,lastTime+.5));timeline.time=clamp(timeline.time,0,timeline.duration);
+      applyAtTime(timeline.time,true,true);if(added.length)selectObject(added[0]);refreshAll();
+      pushHistory('import '+file.name,
+        ()=>{showRecords(false);world.map=new Map(previousWorld);world.rebuild();refreshAll();},
+        ()=>{world.map=new Map(afterWorld);world.rebuild();showRecords(true);if(added.length)selectObject(added[0]);refreshAll();});
+      if(added.length)focusObject(added[0]);
+      const skins=players.filter(p=>p.skin).length;
+      return{message:'Replay imported · '+added.length+' players · '+replayWorld.total.toLocaleString()+' visible blocks · '+keyCount.toLocaleString()+' keys · '+skins+' custom skins'};
+    }catch(error){
+      showRecords(false);world.map=previousWorld;world.rebuild();refreshAll();throw error;
+    }
+  }
   async function handleFiles(files){
     if(importBusy)return;importBusy=true;
     try{
       for(const f of [...files]){
         if(f.size>20*1024*1024){toast(f.name+': please use a file under 20 MB.');continue;}
+        if(isReplayFileName(f.name)){if(replayImport)replayImport.open(f);else toast('Replay importer is not ready.');return;}
         if(/^image\//i.test(f.type||'')||/\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name)){await importImageFile(f);continue;}
         const SCHEMATIC_EXT=/\.(json|schem(atic)?|vf|vfsh|bloxd|bloxdschem|bloxsd|bschem)$/i;
         const u8=new Uint8Array(await f.arrayBuffer());
+        if(isBloxdReplayBytes(u8)){if(replayImport)replayImport.open(f);else toast('Replay importer is not ready.');return;}
         const magic=isBloxdschem(u8);
         if(magic||SCHEMATIC_EXT.test(f.name)||/^[{[]/.test(new TextDecoder().decode(u8.subarray(0,64)).trimStart())){
           const r=readSchematicFile(f.name,u8);
@@ -2098,11 +2160,21 @@ async function main(){
   $('#import-btn').onclick=()=>$('#file').click();$('#file').onchange=e=>handleFiles(e.target.files);
   $('#import-schematic').onclick=()=>$('#schematic-file').click();
   $('#schematic-file').onchange=e=>{if(e.target.files.length)handleFiles(e.target.files);e.target.value='';};
+  replayImport=initReplayImport({toast,resolveBlock,apply:applyReplayImport,isBusy:()=>loadingProject||importBusy||recording,isSolid:type=>!!blockDefs[type]?.occludes});
+  $('#import-replay').onclick=()=>replayImport.choose();
   let dragDepth=0;
-  addEventListener('dragenter',e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();dragDepth++;$('#drop-overlay').hidden=false;}});
-  addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();});
-  addEventListener('dragleave',()=>{dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)$('#drop-overlay').hidden=true;});
-  addEventListener('drop',e=>{e.preventDefault();dragDepth=0;$('#drop-overlay').hidden=true;if(e.dataTransfer?.files.length){if(filmWorkspace?.workspace==='film')filmWorkspace.importMedia([...e.dataTransfer.files]).catch(e=>toast(e.message));else handleFiles(e.dataTransfer.files);}});
+  const dropOverlay=$('#drop-overlay'),dropTitle=dropOverlay.querySelector('h2'),dropText=dropOverlay.querySelector('p');
+  const defaultDropText=dropText.textContent;
+  function syncDropOverlay(event){
+    const replay=replayFileFromDataTransfer(event.dataTransfer);
+    dropTitle.textContent=replay?'Drop .bloxdreplay to Import':'Bring your world in.';
+    dropText.textContent=replay?'Terrain and player telemetry will be added to this scene.':defaultDropText;
+    dropOverlay.dataset.replay=replay?'true':'false';
+  }
+  addEventListener('dragenter',e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();dragDepth++;dropOverlay.hidden=false;syncDropOverlay(e);}});
+  addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();syncDropOverlay(e);}});
+  addEventListener('dragleave',()=>{dragDepth=Math.max(0,dragDepth-1);if(!dragDepth){dropOverlay.hidden=true;dropTitle.textContent='Bring your world in.';dropText.textContent=defaultDropText;dropOverlay.dataset.replay='false';}});
+  addEventListener('drop',e=>{e.preventDefault();dragDepth=0;dropOverlay.hidden=true;const replay=replayFileFromDataTransfer(e.dataTransfer);if(replay)replayImport.open(replay);else if(e.dataTransfer?.files.length){if(filmWorkspace?.workspace==='film')filmWorkspace.importMedia([...e.dataTransfer.files]).catch(e=>toast(e.message));else handleFiles(e.dataTransfer.files);}});
   $('#vox-res').oninput=e=>$('#vox-value').textContent=e.target.value;
   $('#voxelize').onclick=()=>{
     const r=selected;if(!r||r.type!=='import')return;toast('Converting model to voxels…');
